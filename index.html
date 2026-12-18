@@ -46,6 +46,10 @@ input[type=checkbox]{width:auto;min-height:0}
 #cmp{display:block;width:100%;max-width:440px;margin:6px auto 0;touch-action:manipulation}
 .timeRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px;color:var(--mut)}
 #manRow{display:none}
+#cmp.drag{touch-action:none;cursor:grab}
+.mapRow{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.mapRow button{min-height:38px;padding:6px 14px}
+#attr{font-size:11px;color:var(--mut);margin-left:auto}
 </style>
 <svg id="cmp" viewBox="-170 -170 340 340" aria-label="Kompass mit Sonnenstand und Schatten">
   <defs><clipPath id="clip"><circle r="127"/></clipPath></defs>
@@ -54,6 +58,7 @@ input[type=checkbox]{width:auto;min-height:0}
     <circle r="150" fill="#262b24" stroke="#5c6670" stroke-width="1.5"/>
     <g id="green"></g>
     <circle r="128" fill="#2b2a1f" stroke="#59606a" stroke-width="2"/>
+    <g clip-path="url(#clip)"><g id="map" opacity=".9"></g></g>
     <g id="ticks"></g>
     <polyline id="sunPath" fill="none" stroke="#f5c518" stroke-width="2" opacity=".55"/>
   </g>
@@ -70,6 +75,12 @@ input[type=checkbox]{width:auto;min-height:0}
   <span>Zeit</span>
   <input type="range" id="tView" min="0" max="1439" step="15" aria-label="Zeitpunkt für die Schattenansicht">
   <button id="btnNow" style="min-height:36px;padding:6px 12px" aria-label="Zeit auf jetzt"><span id="tLabel">jetzt</span></button>
+</div>
+<div class="mapRow">
+  <label class="sw" style="margin-left:0;font-weight:600">Luftbild <input type="checkbox" id="mapOn"></label>
+  <button id="zOut" aria-label="Herauszoomen">−</button><button id="zIn" aria-label="Hineinzoomen">+</button>
+  <button id="mapC">Zentrieren</button>
+  <span id="attr">Luftbild © Esri, Maxar, Earthstar Geographics</span>
 </div>
 <div class="timeRow" id="manRow" style="margin-top:6px">
   <span>Front</span>
@@ -194,15 +205,16 @@ summary{font-weight:700;padding:12px 0;cursor:pointer;min-height:44px}
   <p><b>Ausrichten:</b> Die Fahrzeugfront zeigt im Kompass immer nach oben. Fahr so, dass das weiße Dreieck im grünen Bereich steht. Grün sind die Richtungen, in denen dein Sitzplatz neben dem Fahrzeug im eingestellten Zeitraum am längsten Schatten (oder Sonne) hat.</p>
   <p><b>Schatten:</b> Berechnet wird ein Sitzplatz unter der Markise, beschattet durch Aufbau und Markise. Mit dem Zeit-Regler siehst du, wo der Schatten zu jeder Uhrzeit liegt.</p>
   <p><b>Nivellieren:</b> Die Zahlen zeigen, wie viel jedes Rad angehoben werden muss. Für genaue Werte einmal kalibrieren: Handy hinlegen, „Kalibrieren“ tippen, Handy um 180° drehen (gleiche Stelle), nochmal tippen.</p>
+  <p><b>Luftbild:</b> Zeigt deinen Stellplatz maßstabsgerecht, Front nach oben. GPS ist auf einige Meter ungenau: Schieb das Luftbild mit dem Finger so, dass das Fahrzeug an der richtigen Stelle steht. „Zentrieren“ setzt es zurück.</p>
   <p><b>Kompass:</b> Im Blechaufbau kann der Kompass abweichen. Für genaueste Werte die Richtung außen neben dem Fahrzeug messen (Handy parallel zur Seitenwand) oder unter Einstellungen korrigieren.</p>
-  <p>Wetterdaten: Open-Meteo.com</p>
+  <p>Wetterdaten: Open-Meteo.com · Luftbild: Esri World Imagery</p>
 </details>
 
 <script>
 {
 const R = Math.PI / 180;
 const $ = id => document.getElementById(id);
-const DEF = {len:7, wid:2.3, hgt:2.9, wb:3.8, tr:1.8, wedge:10, side:'R', aLen:4, aDep:2.5, aH:2.4, from:10, to:19, gust:40, cOff:0, invP:false, invR:false, pOff:0, rOff:0, mode:'shade', awning:true, lat:null, lon:null};
+const DEF = {len:7.4, wid:2.33, hgt:2.76, wb:4.04, tr:1.8, wedge:10, side:'R', aLen:4.5, aDep:2.5, aH:2.4, from:10, to:19, gust:40, cOff:0, invP:false, invR:false, pOff:0, rOff:0, mode:'shade', awning:true, lat:null, lon:null, map:true, zoom:2};
 let S = Object.assign({}, DEF);
 try { Object.assign(S, JSON.parse(localStorage.getItem('womo-v1') || '{}')); } catch (e) {}
 const save = () => { try { localStorage.setItem('womo-v1', JSON.stringify(S)); } catch (e) {} };
@@ -329,7 +341,9 @@ function hull(P) {
   for (const p of P.slice().reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
   return lo.slice(0, -1).concat(up.slice(0, -1));
 }
-const K = 13; // Pixel pro Meter
+const ZK = [6, 9, 13, 18];
+let K = ZK[S.zoom] || 13; // SVG-Einheiten pro Meter
+const off = {x: 0, y: 0};
 const scr = ([x, y]) => [(y * K).toFixed(1), (-x * K).toFixed(1)];
 const poly = P => P.map(p => scr(p).join(',')).join(' ');
 
@@ -342,14 +356,36 @@ function drawVehicle(ok) {
     s += `<rect x="${ax}" y="${-al / 2}" width="${aw}" height="${al}" fill="#7d8287" opacity=".75"/>`;
     for (let i = 1; i < 12; i++) s += `<line x1="${ax + aw * i / 12}" x2="${ax + aw * i / 12}" y1="${-al / 2}" y2="${al / 2}" stroke="#55595e" stroke-width="1.5"/>`;
   }
-  s += `<rect x="${-W / 2}" y="${-L / 2}" width="${W}" height="${L}" rx="9" fill="#3a3e44" stroke="#c9ccd1" stroke-width="2.5"/>
-  <path d="M${-W / 2 + 4} ${-L / 2 + 14} Q0 ${-L / 2 + 4} ${W / 2 - 4} ${-L / 2 + 14} L${W / 2 - 6} ${-L / 2 + 30} L${-W / 2 + 6} ${-L / 2 + 30}Z" fill="#26364a"/>
-  <rect x="${-W / 2 + 7}" y="${-L / 2 + 40}" width="${W - 14}" height="${L * 0.22}" rx="5" fill="#4b5058"/>
-  <rect x="${-W / 2 + 8}" y="${L / 2 - 18}" width="${W - 16}" height="8" rx="3" fill="#24272b"/>
+  const q = L / 96;
+  s += `<rect x="${-W / 2}" y="${-L / 2}" width="${W}" height="${L}" rx="${9 * q}" fill="#3a3e44" stroke="#c9ccd1" stroke-width="2.5"/>
+  <path d="M${-W / 2 + 4 * q} ${-L / 2 + 14 * q} Q0 ${-L / 2 + 4 * q} ${W / 2 - 4 * q} ${-L / 2 + 14 * q} L${W / 2 - 6 * q} ${-L / 2 + 30 * q} L${-W / 2 + 6 * q} ${-L / 2 + 30 * q}Z" fill="#26364a"/>
+  <rect x="${-W / 2 + 7 * q}" y="${-L / 2 + 40 * q}" width="${W - 14 * q}" height="${L * 0.22}" rx="${5 * q}" fill="#4b5058"/>
+  <rect x="${-W / 2 + 8 * q}" y="${L / 2 - 18 * q}" width="${W - 16 * q}" height="${8 * q}" rx="${3 * q}" fill="#24272b"/>
   <path d="M0 ${-L / 2 - 30} L16 ${-L / 2 - 8} L-16 ${-L / 2 - 8}Z" fill="${ok ? '#2fbf71' : '#f3f3f3'}"/>
-  <circle cx="${sy}" cy="0" r="20" fill="none" stroke="#2fbf71" stroke-width="3"/>
-  <circle cx="${sy}" cy="0" r="11" fill="#fff"/>`;
+  <circle cx="${sy}" cy="0" r="${20 * Math.min(1, K / 13)}" fill="none" stroke="#2fbf71" stroke-width="3"/>
+  <circle cx="${sy}" cy="0" r="${11 * Math.min(1, K / 13)}" fill="#fff"/>`;
   $('veh').innerHTML = s;
+}
+
+function drawMap() {
+  const g = $('map');
+  $('cmp').classList.toggle('drag', !!S.map);
+  $('attr').style.display = S.map ? '' : 'none';
+  if (!S.map || S.lat === null) { g.innerHTML = ''; return; }
+  const z = K >= 13 ? 19 : 18, n = 2 ** z, lat = S.lat * R;
+  const px = (S.lon + 180) / 360 * n * 256;
+  const py = (1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n * 256;
+  const u = 156543.03392 * Math.cos(lat) / n * K; // SVG-Einheiten pro Kachelpixel
+  const tx = Math.floor(px / 256), ty = Math.floor(py / 256), sz = 256 * u;
+  const r = Math.ceil((128 + Math.hypot(off.x, off.y)) / sz) + 1;
+  let s = '';
+  for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) {
+    const x = ((tx + i) * 256 - px) * u, y = ((ty + j) * 256 - py) * u;
+    if (x > 200 + Math.abs(off.x) || y > 200 + Math.abs(off.y) || x + sz < -200 - Math.abs(off.x) || y + sz < -200 - Math.abs(off.y)) continue;
+    s += `<image href="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty + j}/${tx + i}" x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${(sz + 0.6).toFixed(2)}" height="${(sz + 0.6).toFixed(2)}" preserveAspectRatio="none"/>`;
+  }
+  g.innerHTML = s;
+  g.setAttribute('transform', `translate(${off.x.toFixed(1)},${off.y.toFixed(1)})`);
 }
 
 function heading() { return st.manual || st.heading === null ? st.manH : st.heading; }
@@ -508,12 +544,12 @@ function getLoc() {
   $('locLine').textContent = 'Standort wird ermittelt …';
   navigator.geolocation.getCurrentPosition(p => {
     S.lat = +p.coords.latitude.toFixed(4); S.lon = +p.coords.longitude.toFixed(4); save(); locChanged();
-  }, err => { $('locLine').textContent = (S.lat !== null ? `Standort ${S.lat}, ${S.lon} (gespeichert)` : 'Kein GPS – Standort unter Einstellungen eingeben') ; }, {enableHighAccuracy: true, timeout: 15000, maximumAge: 600000});
+  }, err => { $('locLine').textContent = (S.lat !== null ? `Standort ${S.lat}, ${S.lon} (gespeichert)` : 'Kein GPS – Standort unter Einstellungen eingeben') ; }, {enableHighAccuracy: true, timeout: 20000, maximumAge: 0});
 }
 function locChanged() {
   $('locLine').textContent = S.lat !== null ? `Standort ${S.lat.toFixed(3)}, ${S.lon.toFixed(3)}` : 'Kein Standort – Mitteldeutschland angenommen';
   $('locIn').value = S.lat !== null ? `${S.lat}, ${S.lon}` : '';
-  analyze(); loadWind(); req();
+  off.x = off.y = 0; drawMap(); analyze(); loadWind(); req();
 }
 
 /* ---------- Wind (Open-Meteo) ---------- */
@@ -580,6 +616,24 @@ $('btnLocSet').onclick = () => {
   const m = $('locIn').value.replace(/\s/g, '').split(',').map(Number);
   if (m.length === 2 && m.every(v => !isNaN(v))) { S.lat = m[0]; S.lon = m[1]; save(); locChanged(); }
 };
+$('mapOn').checked = S.map;
+$('mapOn').onchange = e => { S.map = e.target.checked; save(); drawMap(); };
+const zoom = d => { S.zoom = Math.max(0, Math.min(ZK.length - 1, S.zoom + d)); K = ZK[S.zoom]; save(); drawMap(); req(); };
+$('zIn').onclick = () => zoom(1); $('zOut').onclick = () => zoom(-1);
+$('mapC').onclick = () => { off.x = off.y = 0; drawMap(); };
+{ // Luftbild mit dem Finger verschieben, damit es genau unter dem Fahrzeug liegt
+  const svg = $('cmp'); let last = null;
+  svg.addEventListener('pointerdown', e => { if (!S.map) return; last = [e.clientX, e.clientY]; svg.setPointerCapture(e.pointerId); });
+  svg.addEventListener('pointermove', e => {
+    if (!last) return;
+    const k = 340 / svg.getBoundingClientRect().width, dx = (e.clientX - last[0]) * k, dy = (e.clientY - last[1]) * k, h = heading() * R;
+    last = [e.clientX, e.clientY];
+    off.x += dx * Math.cos(h) - dy * Math.sin(h); off.y += dx * Math.sin(h) + dy * Math.cos(h);
+    $('map').setAttribute('transform', `translate(${off.x.toFixed(1)},${off.y.toFixed(1)})`);
+  });
+  const end = () => { if (last) { last = null; drawMap(); } };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+}
 setMode(S.mode);
 locChanged();
 $('manRow').style.display = 'grid';
